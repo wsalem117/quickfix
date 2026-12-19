@@ -198,7 +198,12 @@ func (i *Initiator) handleConnection(session *session, tlsConfig *tls.Config, di
 				tlsConfig.ServerName = serverName
 			}
 			tlsConn := tls.Client(netConn, tlsConfig)
-			if err = tlsConn.Handshake(); err != nil {
+			// A peer that accepts the connection and goes silent must not block reconnecting or Stop.
+			handshakeCtx, handshakeCancel := context.WithTimeout(ctx, session.LogonTimeout)
+			err = tlsConn.HandshakeContext(handshakeCtx)
+			handshakeCancel()
+			if err != nil {
+				_ = netConn.Close()
 				session.log.OnEventf("Failed handshake: %v", err)
 				goto reconnect
 			}
@@ -206,7 +211,7 @@ func (i *Initiator) handleConnection(session *session, tlsConfig *tls.Config, di
 		}
 
 		msgIn = make(chan fixIn, session.InChanCapacity)
-		msgOut = make(chan []byte)
+		msgOut = make(chan []byte, session.OutChanCapacity)
 		if err := session.connect(msgIn, msgOut); err != nil {
 			session.log.OnEventf("Failed to initiate: %v", err)
 			goto reconnect
@@ -215,7 +220,7 @@ func (i *Initiator) handleConnection(session *session, tlsConfig *tls.Config, di
 		go readLoop(newParser(bufio.NewReader(netConn)), msgIn, session.log)
 		disconnected = make(chan interface{})
 		go func() {
-			writeLoop(netConn, msgOut, session.log)
+			writeLoop(netConn, msgOut, session.log, session.messageTaken)
 			if err := netConn.Close(); err != nil {
 				session.log.OnEvent(err.Error())
 			}
