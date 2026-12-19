@@ -198,7 +198,12 @@ func (i *Initiator) handleConnection(session *session, tlsConfig *tls.Config, di
 				tlsConfig.ServerName = serverName
 			}
 			tlsConn := tls.Client(netConn, tlsConfig)
-			if err = tlsConn.Handshake(); err != nil {
+			// A peer that accepts the connection and goes silent must not block reconnecting or Stop.
+			handshakeCtx, handshakeCancel := context.WithTimeout(ctx, session.LogonTimeout)
+			err = tlsConn.HandshakeContext(handshakeCtx)
+			handshakeCancel()
+			if err != nil {
+				_ = netConn.Close()
 				session.log.OnEventf("Failed handshake: %v", err)
 				goto reconnect
 			}
