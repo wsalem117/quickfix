@@ -17,11 +17,16 @@ package quickfix
 
 import "io"
 
-func writeLoop(connection io.Writer, messageOut chan []byte, log Log) {
+// writeLoop writes each message taken from messageOut to the connection. taken, if set, is called once a
+// message has been taken, before it is written: the channel has room again from that moment.
+func writeLoop(connection io.Writer, messageOut chan []byte, log Log, taken func()) {
 	for {
 		msg, ok := <-messageOut
 		if !ok {
 			return
+		}
+		if taken != nil {
+			taken()
 		}
 
 		if _, err := connection.Write(msg); err != nil {
@@ -32,6 +37,11 @@ func writeLoop(connection io.Writer, messageOut chan []byte, log Log) {
 
 func readLoop(parser *parser, msgIn chan fixIn, log Log) {
 	defer close(msgIn)
+	defer func() {
+		if r := recover(); r != nil {
+			log.OnEventf("Recovered from panic while reading a message: %v", r)
+		}
+	}()
 
 	for {
 		msg, err := parser.ReadMessage()

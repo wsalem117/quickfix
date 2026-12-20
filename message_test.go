@@ -64,6 +64,38 @@ func (s *MessageSuite) TestParseMessageEmpty() {
 	s.NotNil(err)
 }
 
+func (s *MessageSuite) TestParseMessageXMLDataLenOutOfRange() {
+	var tests = []struct {
+		name   string
+		rawMsg string
+	}{
+		{"overrun", "8=FIX.4.29=2035=n34=249=CME56=OAEAAAN212=999999999213=<x/>10=000"},
+		{"int overflow", "8=FIX.4.29=2035=n34=249=CME56=OAEAAAN212=9223372036854775807213=<x/>10=000"},
+	}
+
+	for _, test := range tests {
+		s.Run(test.name, func() {
+			s.NotNil(ParseMessage(NewMessage(), bytes.NewBufferString(test.rawMsg)))
+		})
+	}
+}
+
+func (s *MessageSuite) TestParseMessageEmptyIntField() {
+	var tests = []struct {
+		name   string
+		rawMsg string
+	}{
+		{"body length", "8=FIX.4.29=35=D34=249=TW56=ISLD10=000"},
+		{"xml data len", "8=FIX.4.29=2035=n34=249=CME56=OAEAAAN212=213=<x/>10=000"},
+	}
+
+	for _, test := range tests {
+		s.Run(test.name, func() {
+			s.NotNil(ParseMessage(NewMessage(), bytes.NewBufferString(test.rawMsg)))
+		})
+	}
+}
+
 func (s *MessageSuite) TestParseMessage() {
 	rawMsg := bytes.NewBufferString("8=FIX.4.29=10435=D34=249=TW52=20140515-19:49:56.65956=ISLD11=10021=140=154=155=TSLA60=00010101-00:00:00.00010=039")
 
@@ -111,6 +143,36 @@ func (s *MessageSuite) TestParseOutOfOrder() {
 	// Allow fields out of order, save for validation.
 	rawMsg := bytes.NewBufferString("8=FIX.4.09=8135=D11=id21=338=10040=154=155=MSFT34=249=TW52=20140521-22:07:0956=ISLD10=250")
 	s.Nil(ParseMessage(s.msg, rawMsg))
+}
+
+func (s *MessageSuite) TestParseMessageTooFewHeaderFields() {
+	for _, rawMsg := range []string{
+		"8=FIX.4.4\x01",
+		"8=FIX.4.4\x019=5\x01",
+	} {
+		s.NotNil(ParseMessage(s.msg, bytes.NewBufferString(rawMsg)), rawMsg)
+	}
+}
+
+func (s *MessageSuite) TestParseMessageWithoutCheckSum() {
+	rawMsg := bytes.NewBufferString("8=FIX.4.4\x019=5\x0135=0\x01")
+
+	s.NotNil(ParseMessage(s.msg, rawMsg))
+}
+
+func (s *MessageSuite) TestParseMessageGroupWithoutCheckSum() {
+	dict, dictErr := datadictionary.Parse("spec/FIX44.xml")
+	s.Nil(dictErr)
+
+	for _, rawMsg := range []string{
+		// Ends after the group count.
+		"8=FIX.4.4\x019=11\x0135=W\x01268=1\x01",
+		// Ends inside the group.
+		"8=FIX.4.4\x019=17\x0135=W\x01268=1\x01269=0\x01",
+	} {
+		err := ParseMessageWithDataDictionary(s.msg, bytes.NewBufferString(rawMsg), dict, dict)
+		s.NotNil(err, rawMsg)
+	}
 }
 
 func (s *MessageSuite) TestParseGroup_BodyFieldAfterNestedGroup() {

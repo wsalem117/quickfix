@@ -198,6 +198,9 @@ func doParsing(mp *msgParser) (err error) {
 	if fieldCount == 0 {
 		return parseError{OrigError: fmt.Sprintf("No Fields detected in %s", string(mp.rawBytes))}
 	}
+	if fieldCount < 3 {
+		return parseError{OrigError: fmt.Sprintf("Too few fields for a header in %s", string(mp.rawBytes))}
+	}
 	if cap(mp.msg.fields) < fieldCount {
 		mp.msg.fields = make([]TagValue, fieldCount)
 	} else {
@@ -235,6 +238,9 @@ func doParsing(mp *msgParser) (err error) {
 	mp.foundBody = false
 	mp.foundTrailer = false
 	for {
+		if mp.fieldIndex >= fieldCount {
+			return parseError{OrigError: fmt.Sprintf("No CheckSum field in %s", mp.msg.rawMessage.String())}
+		}
 		mp.parsedFieldBytes = &mp.msg.fields[mp.fieldIndex]
 		if xmlDataLen > 0 {
 			mp.rawBytes, err = extractXMLDataField(mp.parsedFieldBytes, mp.rawBytes, xmlDataLen)
@@ -312,6 +318,10 @@ func parseGroup(mp *msgParser, tags []Tag) {
 
 parseLoop:
 	for {
+		if mp.fieldIndex+1 >= len(mp.msg.fields) {
+			mp.msg.Body.add(dm)
+			break
+		}
 		mp.fieldIndex++
 		mp.parsedFieldBytes = &mp.msg.fields[mp.fieldIndex]
 		preExtractBytes := mp.rawBytes
@@ -550,6 +560,12 @@ func extractXMLDataField(parsedFieldBytes *TagValue, buffer []byte, dataLen int)
 	endIndex := bytes.IndexByte(buffer, '=')
 	if endIndex == -1 {
 		err = parseError{OrigError: "extractField: No Trailing Delim in " + string(buffer)}
+		remBytes = buffer
+		return
+	}
+	// Compared against the remaining buffer so a large dataLen cannot overflow int.
+	if dataLen < 0 || dataLen > len(buffer)-endIndex-2 {
+		err = parseError{OrigError: fmt.Sprintf("extractXMLDataField: XMLDataLen %d exceeds remaining buffer of %d bytes", dataLen, len(buffer)-endIndex-2)}
 		remBytes = buffer
 		return
 	}

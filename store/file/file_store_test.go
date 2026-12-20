@@ -16,6 +16,7 @@
 package file
 
 import (
+	"bytes"
 	"fmt"
 	"os"
 	"path"
@@ -76,4 +77,111 @@ func TestStringParse(t *testing.T) {
 	i, err = strconv.Atoi(strings.Trim("00006\r", "\r\n"))
 	assert.Nil(err)
 	assert.Equal(6, i)
+}
+
+func TestIterateMessagesEOF(t *testing.T) {
+	newStore := func(t *testing.T) *fileStore {
+		t.Helper()
+		store, err := newFileStore(quickfix.SessionID{
+			BeginString:  "FIX.4.4",
+			SenderCompID: "SENDER",
+			TargetCompID: "TARGET",
+		}, t.TempDir(), true)
+		require.NoError(t, err)
+		t.Cleanup(func() { require.NoError(t, store.Close()) })
+		return store
+	}
+
+	t.Run("empty", func(t *testing.T) {
+		store := newStore(t)
+		visited := 0
+		err := store.IterateMessages(7, 10, func([]byte) error {
+			visited++
+			return nil
+		})
+		require.NoError(t, err)
+		require.Zero(t, visited)
+	})
+
+	t.Run("complete records", func(t *testing.T) {
+		store := newStore(t)
+		for seqNum := 7; seqNum <= 10; seqNum++ {
+			require.NoError(t, store.SaveMessage(seqNum, []byte(fmt.Sprintf("stored-%d", seqNum))))
+		}
+		var messages [][]byte
+		err := store.IterateMessages(7, 10, func(message []byte) error {
+			messages = append(messages, message)
+			return nil
+		})
+		require.NoError(t, err)
+		require.Equal(t, [][]byte{
+			[]byte("stored-7"),
+			[]byte("stored-8"),
+			[]byte("stored-9"),
+			[]byte("stored-10"),
+		}, messages)
+	})
+
+	for _, completed := range []int{0, 2} {
+		t.Run(fmt.Sprintf("truncated after %d records", completed), func(t *testing.T) {
+			store := newStore(t)
+			for seqNum := 7; seqNum <= 10; seqNum++ {
+				require.NoError(t, store.SaveMessage(seqNum, []byte(fmt.Sprintf("stored-%d", seqNum))))
+			}
+
+			header, err := os.ReadFile(store.headerFname)
+			require.NoError(t, err)
+			body, err := os.ReadFile(store.bodyFname)
+			require.NoError(t, err)
+			lines := bytes.Split(header, []byte{'\n'})
+			prefix := bytes.Join(lines[:completed], []byte{'\n'})
+			if completed > 0 {
+				prefix = append(prefix, '\n')
+			}
+			partial := lines[completed][:bytes.LastIndexByte(lines[completed], ',')+1]
+			require.NoError(t, os.WriteFile(store.headerFname, append(prefix, partial...), 0600))
+
+			visited := 0
+			err = store.IterateMessages(7, 10, func([]byte) error {
+				visited++
+				return nil
+			})
+			require.Error(t, err)
+			require.Equal(t, completed, visited)
+			after, readErr := os.ReadFile(store.bodyFname)
+			require.NoError(t, readErr)
+			require.Equal(t, body, after)
+		})
+	}
+}
+
+// A process killed while it saves message 2 has not counted it: the next start
+// gives number 2 to another message. Only that one may have been sent, so only
+// that one may be sent again.
+func (suite *FileStoreTestSuite) TestNumberUsedAgainAfterAKill() {
+	for name, body := range map[string]string{
+		"killed before the message was written": "",
+		"killed before the message was counted": "never sent, longer",
+	} {
+		suite.Run(name, func() {
+			suite.SetupTest()
+			t, store := suite.T(), suite.MsgStore.(*fileStore)
+			require.NoError(t, store.SaveMessageAndIncrNextSenderMsgSeqNum(1, []byte("first")))
+
+			fmt.Fprintf(store.headerFile, "2,%d,%d\n", len("first"), len("never sent, longer"))
+			_, err := store.bodyFile.WriteString(body)
+			require.NoError(t, err)
+			require.NoError(t, store.Refresh())
+			require.Equal(t, 2, store.NextSenderMsgSeqNum())
+
+			require.NoError(t, store.SaveMessageAndIncrNextSenderMsgSeqNum(2, []byte("second")))
+			require.NoError(t, store.SaveMessageAndIncrNextSenderMsgSeqNum(3, []byte("third")))
+			msgs, err := store.GetMessages(1, 3)
+			require.NoError(t, err)
+			require.Equal(t, [][]byte{[]byte("first"), []byte("second"), []byte("third")}, msgs)
+			msgs, err = store.GetMessages(2, 2)
+			require.NoError(t, err)
+			require.Equal(t, [][]byte{[]byte("second")}, msgs)
+		})
+	}
 }
