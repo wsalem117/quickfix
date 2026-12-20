@@ -154,3 +154,34 @@ func TestIterateMessagesEOF(t *testing.T) {
 		})
 	}
 }
+
+// A process killed while it saves message 2 has not counted it: the next start
+// gives number 2 to another message. Only that one may have been sent, so only
+// that one may be sent again.
+func (suite *FileStoreTestSuite) TestNumberUsedAgainAfterAKill() {
+	for name, body := range map[string]string{
+		"killed before the message was written": "",
+		"killed before the message was counted": "never sent, longer",
+	} {
+		suite.Run(name, func() {
+			suite.SetupTest()
+			t, store := suite.T(), suite.MsgStore.(*fileStore)
+			require.NoError(t, store.SaveMessageAndIncrNextSenderMsgSeqNum(1, []byte("first")))
+
+			fmt.Fprintf(store.headerFile, "2,%d,%d\n", len("first"), len("never sent, longer"))
+			_, err := store.bodyFile.WriteString(body)
+			require.NoError(t, err)
+			require.NoError(t, store.Refresh())
+			require.Equal(t, 2, store.NextSenderMsgSeqNum())
+
+			require.NoError(t, store.SaveMessageAndIncrNextSenderMsgSeqNum(2, []byte("second")))
+			require.NoError(t, store.SaveMessageAndIncrNextSenderMsgSeqNum(3, []byte("third")))
+			msgs, err := store.GetMessages(1, 3)
+			require.NoError(t, err)
+			require.Equal(t, [][]byte{[]byte("first"), []byte("second"), []byte("third")}, msgs)
+			msgs, err = store.GetMessages(2, 2)
+			require.NoError(t, err)
+			require.Equal(t, [][]byte{[]byte("second")}, msgs)
+		})
+	}
+}

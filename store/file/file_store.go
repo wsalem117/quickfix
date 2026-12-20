@@ -375,31 +375,44 @@ func (store *fileStore) IterateMessages(beginSeqNum, endSeqNum int, cb func([]by
 		return fmt.Errorf("unable to seek to start of file: %s: %s", store.headerFname, err.Error())
 	}
 
-	// Iterate over the header file
+	// Iterate over the header file. A process killed while it saved a message
+	// has not counted it, and after the restart its number went to another
+	// message: the last record of a number is the one that counts.
+	type record struct {
+		seqNum, size int
+		offset       int64
+	}
+	var records []record
+	var readErr error // told after the complete records before it are through
 	for {
-		var seqNum, size int
-		var offset int64
-		if cnt, err := fmt.Fscanf(headerFile, "%d,%d,%d\n", &seqNum, &offset, &size); err != nil {
+		var r record
+		if cnt, err := fmt.Fscanf(headerFile, "%d,%d,%d\n", &r.seqNum, &r.offset, &r.size); err != nil {
 			if errors.Is(err, io.EOF) && cnt == 0 {
 				break
 			}
-			return fmt.Errorf("unable to read from file: %s: %s", store.headerFname, err.Error())
-		} else if cnt < 3 || seqNum > endSeqNum {
+			readErr = fmt.Errorf("unable to read from file: %s: %s", store.headerFname, err.Error())
+			break
+		} else if cnt < 3 || r.seqNum > endSeqNum {
 			// If we have reached the end of possible iteration then break
 			break
-		} else if seqNum < beginSeqNum {
+		} else if r.seqNum < beginSeqNum {
 			// If we have not yet reached the starting sequence number then continue
 			continue
 		}
-		// Otherwise process the file
-		msg := make([]byte, size)
-		if _, err := bodyFile.ReadAt(msg, offset); err != nil {
+		for len(records) > 0 && records[len(records)-1].seqNum >= r.seqNum {
+			records = records[:len(records)-1]
+		}
+		records = append(records, r)
+	}
+	for _, r := range records {
+		msg := make([]byte, r.size)
+		if _, err := bodyFile.ReadAt(msg, r.offset); err != nil {
 			return fmt.Errorf("unable to read from file: %s: %s", store.bodyFname, err.Error())
 		} else if err = cb(msg); err != nil {
 			return err
 		}
 	}
-	return nil
+	return readErr
 }
 
 func (store *fileStore) GetMessages(beginSeqNum, endSeqNum int) ([][]byte, error) {
