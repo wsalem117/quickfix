@@ -22,8 +22,11 @@ import (
 )
 
 // The most that is kept of messages numbered ahead of the expected one while
-// the gap before them is filled. A counterparty that passes either is logged
-// out: without a limit, one that never fills the gap fills our memory.
+// the gap before them is filled, on a connection we accepted. A counterparty
+// that passes either is logged out: without a limit, one that never fills the
+// gap fills our memory. A connection we opened has no limit: it is to a venue,
+// whose replay after an outage may rightly pass it, and logging out would meet
+// the same replay again.
 const (
 	maxStashedMessages = 2500
 	maxStashedBytes    = 4 << 20

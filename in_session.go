@@ -318,7 +318,8 @@ func (state inSession) processReject(session *session, msg *Message, rej Message
 			nextState.messageStash = make(map[int]*Message)
 		}
 
-		if stashFull(nextState.messageStash, TypedError.ReceivedTarget, msg) {
+		// Only for a connection we accepted: see resendState.
+		if !session.InitiateLogon && stashFull(nextState.messageStash, TypedError.ReceivedTarget, msg) {
 			session.log.OnEventf("More than %v messages or %v bytes ahead of MsgSeqNum %v, logging out",
 				maxStashedMessages, maxStashedBytes, TypedError.ExpectedTarget)
 			// Not through logoutState: it would read on, and ask again for every message.

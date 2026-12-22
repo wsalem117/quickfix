@@ -703,3 +703,17 @@ func (s *InSessionTestSuite) TestMessagesAheadPastTheCapLogOut() {
 		})
 	}
 }
+
+// A session we open ourselves is to a venue: after an outage its replay may
+// take long, with far more than the cap arriving behind the gap. Logging out
+// would only meet the same replay again.
+func (s *InSessionTestSuite) TestInitiatorKeepsMessagesPastTheCap() {
+	s.session.InitiateLogon = true
+	s.MockApp.On("ToAdmin")
+	s.MessageFactory.SetNextSeqNum(5)
+	for range maxStashedMessages + 2 {
+		s.fixMsgIn(s.session, s.NewOrderSingle())
+	}
+	s.State(resendState{})
+	s.Len(s.session.State.(resendState).messageStash, maxStashedMessages+2)
+}
