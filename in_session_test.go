@@ -17,6 +17,7 @@ package quickfix
 
 import (
 	"bytes"
+	"strings"
 	"testing"
 	"time"
 
@@ -661,4 +662,44 @@ func (s *InSessionTestSuite) TestFIXMsgInTargetTooLowPossDup() {
 	s.NoMessageSent()
 	s.State(inSession{})
 	s.NextTargetMsgSeqNum(2)
+}
+
+// Messages numbered ahead of the expected one are kept until the gap is filled.
+// A counterparty that never fills it must not be able to fill our memory.
+func (s *InSessionTestSuite) TestMessagesAheadPastTheCapLogOut() {
+	for name, send := range map[string]struct{ messages, bytes int }{
+		"by count": {maxStashedMessages, 0},
+		"by bytes": {8, maxStashedBytes / 8},
+	} {
+		s.Run(name, func() {
+			s.SetupTest()
+			s.MockApp.On("ToAdmin")
+			s.MockApp.On("OnLogout")
+			s.MessageFactory.SetNextSeqNum(5)
+			order := func() *Message {
+				msg := s.NewOrderSingle()
+				msg.Body.SetString(Tag(58), strings.Repeat("x", send.bytes))
+				return msg
+			}
+			kept := send.messages
+			if send.bytes > 0 {
+				kept-- // the last of these already passes the byte cap
+			}
+			for range kept {
+				s.fixMsgIn(s.session, order())
+			}
+			s.State(resendState{})
+			s.Len(s.session.State.(resendState).messageStash, kept)
+			s.LastToAdminMessageSent() // the one ResendRequest
+
+			s.fixMsgIn(s.session, order())
+			if send.bytes == 0 {
+				s.fixMsgIn(s.session, order())
+			}
+			s.State(latentState{})
+			s.LastToAdminMessageSent()
+			s.MessageType(string(msgTypeLogout), s.MockApp.lastToAdmin)
+			s.Disconnected()
+		})
+	}
 }

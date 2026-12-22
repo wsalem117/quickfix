@@ -318,6 +318,16 @@ func (state inSession) processReject(session *session, msg *Message, rej Message
 			nextState.messageStash = make(map[int]*Message)
 		}
 
+		if stashFull(nextState.messageStash, TypedError.ReceivedTarget, msg) {
+			session.log.OnEventf("More than %v messages or %v bytes ahead of MsgSeqNum %v, logging out",
+				maxStashedMessages, maxStashedBytes, TypedError.ExpectedTarget)
+			// Not through logoutState: it would read on, and ask again for every message.
+			if err := session.sendLogoutInReplyTo("Too many messages ahead of the expected MsgSeqNum", msg); err != nil {
+				session.logError(err)
+			}
+			return latentState{}
+		}
+
 		nextState.messageStash[TypedError.ReceivedTarget] = msg
 
 		return nextState

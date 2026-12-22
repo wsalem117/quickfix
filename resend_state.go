@@ -21,6 +21,26 @@ import (
 	"github.com/quickfixgo/quickfix/internal"
 )
 
+// The most that is kept of messages numbered ahead of the expected one while
+// the gap before them is filled. A counterparty that passes either is logged
+// out: without a limit, one that never fills the gap fills our memory.
+const (
+	maxStashedMessages = 2500
+	maxStashedBytes    = 4 << 20
+)
+
+// stashFull reports whether keeping msg as number seqNum would pass a limit.
+func stashFull(stash map[int]*Message, seqNum int, msg *Message) bool {
+	count, size := 1, len(msg.Bytes())
+	for n, m := range stash {
+		if n != seqNum {
+			count++
+			size += len(m.Bytes())
+		}
+	}
+	return count > maxStashedMessages || size > maxStashedBytes
+}
+
 type resendState struct {
 	loggedOn
 	messageStash          map[int]*Message
