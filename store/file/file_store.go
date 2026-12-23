@@ -16,6 +16,8 @@
 package file
 
 import (
+	"bufio"
+	"bytes"
 	"fmt"
 	"io"
 	"os"
@@ -117,6 +119,26 @@ func newFileStore(sessionID quickfix.SessionID, dirname string, fileSync bool) (
 	return store, nil
 }
 
+// cutHalfLine drops a last line of the index that was not written to its end,
+// as a process killed while it saved a message leaves. What is saved next would
+// run into it, and no record after it could be read.
+func cutHalfLine(index *os.File) error {
+	info, err := index.Stat()
+	if err != nil {
+		return err
+	}
+	// Longer than any line: three numbers of at most 19 digits.
+	tail := make([]byte, min(info.Size(), 64))
+	from := info.Size() - int64(len(tail))
+	if _, err := index.ReadAt(tail, from); err != nil {
+		return err
+	}
+	if end := from + int64(bytes.LastIndexByte(tail, '\n')+1); end < info.Size() {
+		return index.Truncate(end)
+	}
+	return nil
+}
+
 // Reset deletes the store files and sets the seqnums back to 1.
 func (store *fileStore) Reset() error {
 	if err := store.cache.Reset(); err != nil {
@@ -165,6 +187,9 @@ func (store *fileStore) Refresh() (err error) {
 	}
 	if store.headerFile, err = openOrCreateFile(store.headerFname, 0660); err != nil {
 		return err
+	}
+	if err := cutHalfLine(store.headerFile); err != nil {
+		return fmt.Errorf("unable to cut a half written line: %s: %s", store.headerFname, err.Error())
 	}
 	if store.sessionFile, err = openOrCreateFile(store.sessionFname, 0660); err != nil {
 		return err
@@ -318,10 +343,13 @@ func (store *fileStore) SaveMessage(seqNum int, msg []byte) error {
 	if err != nil {
 		return fmt.Errorf("unable to seek to end of file: %s: %s", store.bodyFname, err.Error())
 	}
-	if _, err := store.headerFile.Seek(0, io.SeekEnd); err != nil {
+	end, err := store.headerFile.Seek(0, io.SeekEnd)
+	if err != nil {
 		return fmt.Errorf("unable to seek to end of file: %s: %s", store.headerFname, err.Error())
 	}
 	if _, err := fmt.Fprintf(store.headerFile, "%d,%d,%d\n", seqNum, offset, len(msg)); err != nil {
+		// A full disk can leave half a line, which the next one would run into.
+		_ = store.headerFile.Truncate(end)
 		return fmt.Errorf("unable to write to file: %s: %s", store.headerFname, err.Error())
 	}
 
@@ -384,9 +412,10 @@ func (store *fileStore) IterateMessages(beginSeqNum, endSeqNum int, cb func([]by
 	}
 	var records []record
 	var readErr error // told after the complete records before it are through
+	index := bufio.NewReader(headerFile)
 	for {
 		var r record
-		if cnt, err := fmt.Fscanf(headerFile, "%d,%d,%d\n", &r.seqNum, &r.offset, &r.size); err != nil {
+		if cnt, err := fmt.Fscanf(index, "%d,%d,%d\n", &r.seqNum, &r.offset, &r.size); err != nil {
 			if errors.Is(err, io.EOF) && cnt == 0 {
 				break
 			}

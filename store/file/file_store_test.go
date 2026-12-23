@@ -185,3 +185,33 @@ func (suite *FileStoreTestSuite) TestNumberUsedAgainAfterAKill() {
 		})
 	}
 }
+
+// A process killed while it saved a message may have left half a line in the
+// index. It must not hide the messages saved after the next start.
+func (suite *FileStoreTestSuite) TestHalfWrittenLastLineAfterAKill() {
+	for name, half := range map[string]string{"number only": "4", "no size": "4,15", "no line end": "4,15,8"} {
+		suite.Run(name, func() {
+			suite.SetupTest()
+			t, store := suite.T(), suite.MsgStore.(*fileStore)
+			var want [][]byte
+			save := func(seqNum int) {
+				msg := []byte(fmt.Sprintf("saved-%d", seqNum))
+				require.NoError(t, store.SaveMessageAndIncrNextSenderMsgSeqNum(seqNum, msg))
+				want = append(want, msg)
+			}
+			for seqNum := 1; seqNum <= 3; seqNum++ {
+				save(seqNum)
+			}
+			_, err := store.headerFile.WriteString(half)
+			require.NoError(t, err)
+			require.NoError(t, store.Refresh())
+			for seqNum := 4; seqNum <= 6; seqNum++ {
+				save(seqNum)
+			}
+
+			msgs, err := store.GetMessages(1, 6)
+			require.NoError(t, err)
+			require.Equal(t, want, msgs)
+		})
+	}
+}
