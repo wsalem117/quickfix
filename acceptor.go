@@ -44,12 +44,15 @@ type Acceptor struct {
 	dynamicQualifier      bool
 	dynamicQualifierCount int
 	dynamicSessionChan    chan *session
-	sessionAddr           sync.Map
-	sessionHostPort       map[SessionID]int
-	listeners             map[string]net.Listener
-	connectionValidator   ConnectionValidator
-	tlsConfig             *tls.Config
-	newListenerCallback   NewListenerCallback
+	// dynamicStop ends dynamicSessionsLoop. dynamicSessionChan is never closed:
+	// a connection accepted before Stop may still send on it.
+	dynamicStop         chan struct{}
+	sessionAddr         sync.Map
+	sessionHostPort     map[SessionID]int
+	listeners           map[string]net.Listener
+	connectionValidator ConnectionValidator
+	tlsConfig           *tls.Config
+	newListenerCallback NewListenerCallback
 	sessionFactory
 }
 
@@ -127,6 +130,7 @@ func (a *Acceptor) Start() (err error) {
 	}
 	if a.dynamicSessions {
 		a.dynamicSessionChan = make(chan *session)
+		a.dynamicStop = make(chan struct{})
 		a.sessionGroup.Add(1)
 		go func() {
 			a.dynamicSessionsLoop()
@@ -151,7 +155,7 @@ func (a *Acceptor) Stop() {
 	}
 	a.listenerShutdown.Wait()
 	if a.dynamicSessions {
-		close(a.dynamicSessionChan)
+		close(a.dynamicStop)
 	}
 	for _, session := range a.sessions {
 		session.stop()
@@ -353,7 +357,12 @@ func (a *Acceptor) handleConnection(netConn net.Conn) {
 			a.globalLog.OnEventf("Dynamic session %v failed to create: %v", sessID, err)
 			return
 		}
-		a.dynamicSessionChan <- dynamicSession
+		select {
+		case a.dynamicSessionChan <- dynamicSession:
+		case <-a.dynamicStop:
+			_ = UnregisterSession(dynamicSession.sessionID)
+			return
+		}
 		session = dynamicSession
 		defer session.stop()
 	}
@@ -383,13 +392,12 @@ func (a *Acceptor) dynamicSessionsLoop() {
 LOOP:
 	for {
 		select {
-		case session, ok := <-a.dynamicSessionChan:
-			if !ok {
-				for _, oldSession := range sessions {
-					oldSession.stop()
-				}
-				break LOOP
+		case <-a.dynamicStop:
+			for _, oldSession := range sessions {
+				oldSession.stop()
 			}
+			break LOOP
+		case session := <-a.dynamicSessionChan:
 			id++
 			sessionID := id
 			sessions[sessionID] = session
